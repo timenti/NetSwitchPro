@@ -135,8 +135,8 @@ internal sealed class WifiService : IWifiProfileService, IDisposable
             catch (TimeoutException)
             {
                 return IsJoined(id, profile)
-                    ? (true, true, null, 0)
-                    : (true, false, Reason(Volatile.Read(ref attempt.LastFailure)), 0);
+                    ? (true, true, null, 0u)
+                    : (true, false, Reason(Volatile.Read(ref attempt.LastFailure)), 0u);
             }
         }
         finally { Volatile.Write(ref pending, null); }
