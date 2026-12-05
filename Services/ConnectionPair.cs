@@ -58,6 +58,7 @@ internal sealed record ConnectionPair(NetworkEndpoint? First, NetworkEndpoint? S
         var primary = adapters.FirstOrDefault(adapter => adapter.Id == source && adapter.Connected)
             ?? adapters.FirstOrDefault(adapter => ContainsAdapter(adapter.Id) && adapter.Preferred && adapter.Connected)
             ?? adapters.FirstOrDefault(adapter => ContainsAdapter(adapter.Id) && adapter.Connected)
+            ?? adapters.FirstOrDefault(adapter => adapter.Id == source && adapter.Enabled)
             ?? adapters.FirstOrDefault(adapter => adapter.Preferred && adapter.Connected)
             ?? adapters.FirstOrDefault(adapter => adapter.Connected);
         if (primary is null)

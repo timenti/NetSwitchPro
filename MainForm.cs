@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Security.Principal;
 using NetworkAdapterSwitcher.Models;
 using NetworkAdapterSwitcher.Services;
 
@@ -10,8 +9,7 @@ internal sealed class MainForm : Form
 {
     private readonly AppSettings settings = AppSettings.Load();
     private readonly WifiService wifi = new();
-    private readonly IAdapterService adapters = new WindowsAdapterService();
-    private readonly bool administrator = IsAdministrator();
+    private readonly AdapterAccess adapters = new();
     private readonly List<string> journal = [];
     private readonly Label category = TextLabel(11, "muted", bold: true);
     private readonly Label activeLabel = TextLabel(10, "muted");
@@ -23,7 +21,6 @@ internal sealed class MainForm : Form
     private readonly DesktopButton refresh = MakeButton(glyph: "");
     private readonly DesktopButton history = MakeButton(glyph: "");
     private readonly DesktopButton preferences = MakeButton(glyph: "");
-    private readonly DesktopButton elevate = MakeButton(ButtonAppearance.Outline, glyph: "\uE72E");
     private readonly DesktopButton action = MakeButton(ButtonAppearance.Primary, "");
     private const string AutomaticWifiProfile = "auto";
     private const string LoadWifiNetworks = "load";
@@ -75,7 +72,6 @@ internal sealed class MainForm : Form
         refresh.Click += async (_, _) => await RefreshAsync();
         history.Click += (_, _) => ShowJournal();
         preferences.Click += (_, _) => ShowPreferences();
-        elevate.Click += (_, _) => Elevate();
         action.Click += async (_, _) => await RunConnectionAsync(null, fromTray: false);
         first.Picker.SelectionChangeCommitted += (_, _) => SavePair(first);
         second.Picker.SelectionChangeCommitted += (_, _) => SavePair(second);
@@ -213,7 +209,6 @@ internal sealed class MainForm : Form
         footer.Controls.Add(feedback, 0, 0);
         var actions = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 6, 0, 6) };
         actions.Controls.Add(action);
-        actions.Controls.Add(elevate);
         footer.Controls.Add(actions, 1, 0);
         root.Controls.Add(footer, 0, 6);
     }
@@ -235,8 +230,6 @@ internal sealed class MainForm : Form
             tooltips.SetToolTip(button, button.AccessibleName);
         showVirtual.Text = W(Word.Virtual);
         showBluetooth.Text = W(Word.Bluetooth);
-        elevate.Text = Say("Запросить права", "Run as administrator");
-        tooltips.SetToolTip(elevate, W(Word.Elevate));
         action.Text = W(Word.Switch);
     }
 
@@ -374,12 +367,10 @@ internal sealed class MainForm : Form
             var active = pair.Current(inventory, wireless);
             var target = pair.ResolveTarget(inventory, wireless);
             var currentAdapter = FindAdapter(inventory, active);
-            bool needsAdmin = pair.UsesDifferentAdapters && !administrator;
             current.Text = active is null ? W(Word.Disconnect) : NameFor(active, inventory);
             tooltips.SetToolTip(current, current.Text);
-            connectionDetail.Text = currentAdapter?.IPv4 is { } ipv4 ? "IP  " + ipv4 : "";
-            elevate.Visible = needsAdmin;
-            action.Visible = !needsAdmin;
+            connectionDetail.Text = currentAdapter?.IPv4 is { } ipv4 ? "IP  " + ipv4 :
+                currentAdapter is { Enabled: true, Connected: false } ? W(Word.EnabledWithoutLink) : "";
             first.Picker.Enabled = second.Picker.Enabled = !busy && !refreshing;
             status.Text = (journal.Count > 0 ? journal[0] : null) ??
                 (inventory.Length == 0 ? adapterReadError ?? wifiReadError : null) ?? "";
@@ -393,9 +384,9 @@ internal sealed class MainForm : Form
             BindEndpoint(second, pair.Second, choices, inventory, active);
 
             string? problem = target is null ? PairProblem(pair, inventory) : AvailabilityProblem(target, pair, inventory);
-            hint.Text = problem ?? (needsAdmin ? W(Word.ConnectionAdminRequired) : "");
+            hint.Text = problem ?? "";
             SetAction(target is null ? null : NameFor(target, inventory), W(Word.SwitchPair));
-            action.Enabled = !busy && !refreshing && !needsAdmin && target is not null && problem is null;
+            action.Enabled = !busy && !refreshing && target is not null && problem is null;
             if (busy)
                 action.Text = W(Word.Busy);
             ShowFeedback();
@@ -441,8 +432,6 @@ internal sealed class MainForm : Form
         var adapter = FindAdapter(inventory, endpoint);
         if (adapter is null || (pair.OtherAdapterFor(endpoint) is { } source && !inventory.Any(item => item.Id == source)))
             return W(Word.ConnectionUnavailable);
-        if (endpoint.WifiProfile is { } profile && !WifiProfilesFor(adapter).Contains(profile, StringComparer.Ordinal))
-            return W(Word.ChooseAdapterWifiProfile);
         if (pair.OtherAdapterFor(endpoint) is null && !adapter.Enabled)
             return W(Word.LoadWifiProfiles);
         return null;
@@ -470,7 +459,7 @@ internal sealed class MainForm : Form
             new(AutomaticWifiProfile, adapter.Name, W(Word.WifiAutomatic))
         };
         options.AddRange(profiles.Select(name => new DesktopChoice(WifiProfilePrefix + name, name)));
-        if (administrator && !adapter.Enabled)
+        if (!adapter.Enabled)
             options.Add(new DesktopChoice(LoadWifiNetworks, W(Word.LoadWifiProfiles)));
 
         var endpoint = card == first ? settings.NetworkOne : settings.NetworkTwo;
@@ -490,12 +479,14 @@ internal sealed class MainForm : Form
 
     private async Task LoadAdapterWifiProfilesAsync(PairCard card, Guid adapterId)
     {
-        if (!administrator || busy || refreshing)
+        if (busy || refreshing)
             return;
 
         SetBusy(true);
         try
         {
+            if (!await adapters.RequestAsync())
+                return;
             await Task.Run(() => adapters.SetEnabled(adapterId, true));
             for (int attempt = 0; attempt < 10; attempt++)
             {
@@ -535,7 +526,7 @@ internal sealed class MainForm : Form
     private void SetBusy(bool value)
     {
         busy = value;
-        refresh.Enabled = preferences.Enabled = elevate.Enabled = filters.Enabled = !value;
+        refresh.Enabled = preferences.Enabled = filters.Enabled = !value;
         Render();
         if (!value && upgradeExitRequested)
             BeginInvoke(CloseForUpgradeWhenIdle);
@@ -570,11 +561,10 @@ internal sealed class MainForm : Form
                 return;
 
             var otherAdapter = pair.OtherAdapterFor(destination);
-            if (otherAdapter.HasValue && !administrator)
+            if (otherAdapter.HasValue && !await adapters.RequestAsync())
             {
-                message = W(Word.ConnectionAdminRequired);
-                if (fromTray && !tray.Visible)
-                    notification.ShowBalloonTip(3000, "NetSwitch Pro", message, ToolTipIcon.Info);
+                message = Say("Переключение отменено. Windows не выдала разрешение.",
+                    "Switch cancelled. Windows permission was not granted.");
                 return;
             }
 
@@ -592,9 +582,8 @@ internal sealed class MainForm : Form
                 diagnostic = outcome.Diagnostic;
                 message = outcome.Result switch
                 {
-                    AdapterSwitchResult.Changed => W(Word.Connected) + " · " + name,
+                    AdapterSwitchResult.Changed => Say("Переключено", "Switched") + " · " + name,
                     AdapterSwitchResult.TargetNotReady => Say("Не удалось подтвердить готовность адаптера.", "Windows did not confirm the adapter was ready."),
-                    AdapterSwitchResult.WifiProfileRequired => W(Word.ChooseAdapterWifiProfile),
                     AdapterSwitchResult.WifiProfileUnavailable => W(Word.ConnectionUnavailable),
                     AdapterSwitchResult.WifiNotConnected => Say("Wi-Fi не подключился. Исходное состояние восстановлено.", "Wi-Fi could not connect. The original adapter state was restored."),
                     AdapterSwitchResult.FailedRestored => Say("Переключение не удалось. Исходное состояние восстановлено.", "Switch failed. The original state was restored."),
@@ -774,28 +763,6 @@ internal sealed class MainForm : Form
     {
         try { settings.Save(); }
         catch (Exception ex) { WriteJournal(Say("Не удалось сохранить настройки.", "Could not save settings."), ex.Message); }
-    }
-
-    private void Elevate()
-    {
-        if (busy || refreshing)
-            return;
-        SaveSettings();
-        try
-        {
-            using var child = Process.Start(new ProcessStartInfo(Application.ExecutablePath)
-            {
-                UseShellExecute = true,
-                Verb = "runas"
-            });
-            if (child is not null)
-            {
-                allowExit = true;
-                Close();
-            }
-        }
-        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223) { }
-        catch (Exception ex) { WriteJournal(Say("Не удалось запустить режим администратора.", "Could not start administrator mode."), ex.Message); }
     }
 
     private void WriteJournal(string message, string? diagnostic = null, bool showStatus = true)
@@ -1165,11 +1132,6 @@ internal sealed class MainForm : Form
         _ = DwmSetWindowAttribute(form.Handle, CaptionTextColor, ref text, sizeof(int));
     }
 
-    private static bool IsAdministrator()
-    {
-        using var identity = WindowsIdentity.GetCurrent();
-        return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
-    }
 
     private static TableLayoutPanel Grid(int columns, int rows) => new LayoutGrid()
     {

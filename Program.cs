@@ -8,17 +8,23 @@ namespace NetworkAdapterSwitcher;
 internal static class Program
 {
     [STAThread]
-    private static void Main(string[] args)
+    private static int Main(string[] args)
     {
+        if (args is ["--adapter-access", var sid])
+            return AdapterAccess.RunWorker(sid);
+        if (args is ["--retire-adapter-access"])
+            return AdapterAccess.Retire();
+
         if (args is ["--probe", var report])
         {
             WriteReadOnlyReport(report);
-            return;
+            return 0;
         }
 
         if (args is ["--install-update"])
-            return;
+            return 0;
         RunWindow(args is [StartupRegistration.TrayArgument]);
+        return 0;
     }
 
     private static void RunWindow(bool startInTray)

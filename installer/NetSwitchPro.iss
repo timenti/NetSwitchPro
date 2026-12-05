@@ -55,6 +55,8 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags
 [CustomMessages]
 english.NewerInstalled=A newer version of NetSwitch Pro is installed.
 russian.NewerInstalled=Уже установлена более новая версия NetSwitch Pro.
+english.AdapterAccessBusy=NetSwitch Pro is still applying an adapter change. Wait a few seconds and try again.
+russian.AdapterAccessBusy=NetSwitch Pro ещё применяет изменения адаптера. Подождите несколько секунд и повторите попытку.
 english.ProgressInstall=Installation
 russian.ProgressInstall=Установка
 english.ProgressUpdate=Update
@@ -301,6 +303,20 @@ begin
   HandleLegacyCopies(False);
 end;
 
+function StopAdapterAccess: Boolean;
+var
+  Executable: String;
+  Version: Int64;
+  ExitCode: Integer;
+begin
+  Result := True;
+  Executable := ExpandConstant('{app}\{#AppExe}');
+  if GetPackedVersion(Executable, Version) and
+     (ComparePackedVersion(Version, PackVersionComponents(2, 1, 3, 0)) >= 0) then
+    Result := Exec(Executable, '--retire-adapter-access', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) and
+      (ExitCode = 0);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   CurrentVersion, InstallerVersion: Int64;
@@ -308,8 +324,11 @@ begin
   Result := '';
   if GetPackedVersion(ExpandConstant('{app}\{#AppExe}'), CurrentVersion) and
      GetPackedVersion(ExpandConstant('{srcexe}'), InstallerVersion) and
-     (ComparePackedVersion(CurrentVersion, InstallerVersion) > 0) then
+     (ComparePackedVersion(CurrentVersion, InstallerVersion) > 0) then begin
     Result := CustomMessage('NewerInstalled');
+    exit;
+  end;
+  if not StopAdapterAccess then Result := CustomMessage('AdapterAccessBusy');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -333,6 +352,7 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Existing: String;
 begin
+  if CurUninstallStep = usUninstall then StopAdapterAccess;
   if (CurUninstallStep = usUninstall) and RegQueryStringValue(HKCU, RunKey, RunName, Existing) and
      (CompareText(Existing, InstalledCommand) = 0) then
     RegDeleteValue(HKCU, RunKey, RunName);

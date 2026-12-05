@@ -5,7 +5,7 @@ namespace NetworkAdapterSwitcher.Services;
 
 internal enum AdapterSwitchResult
 {
-    Changed, TargetNotReady, WifiProfileRequired, WifiProfileUnavailable, WifiNotConnected, FailedRestored, RestoreFailed
+    Changed, TargetNotReady, WifiProfileUnavailable, WifiNotConnected, FailedRestored, RestoreFailed
 }
 internal sealed record AdapterSwitchOutcome(AdapterSwitchResult Result, string? Diagnostic = null);
 
@@ -81,28 +81,12 @@ internal sealed class AdapterSwitch(
                 }
             }
 
-            bool Ready(NetworkAdapterInfo current) => current.Enabled &&
-                (target.IsWifi
-                    ? WifiReady(current, wifiProfile)
-                    : !source.Connected || current.Connected);
-
-            bool ready = await ObserveAsync(target.Id, Ready, 20);
-            if (!ready && target.IsWifi && wifiProfile is null && CanRetryWithoutEthernet() &&
-                FindWifi(target.Id)?.Profiles.Length > 0)
-            {
-                await DisableSourceAsync();
-                ready = await ObserveAsync(target.Id, Ready, 20);
-            }
-
-            if (!ready)
-                return await RestoreOutcome(target.IsWifi
-                    ? wifiProfile is null ? AdapterSwitchResult.WifiProfileRequired : AdapterSwitchResult.WifiNotConnected
-                    : AdapterSwitchResult.TargetNotReady);
-
+            // Adapter mode selects the interface even when DHCP, association, or internet access is pending.
+            // A specifically requested WLAN profile was already confirmed by Windows above.
             await DisableSourceAsync();
 
-            if (!await ObserveAsync(target.Id, Ready, 5))
-                throw new InvalidOperationException("Windows did not confirm the new adapter.");
+            if (!await ObserveAsync(target.Id, adapter => adapter.Enabled, 5))
+                throw new InvalidOperationException("Windows did not keep the target adapter enabled.");
 
             return new(AdapterSwitchResult.Changed);
         }
@@ -111,7 +95,7 @@ internal sealed class AdapterSwitch(
             return await RestoreOutcome(AdapterSwitchResult.FailedRestored, ex.Message);
         }
 
-        bool CanRetryWithoutEthernet() => source.Enabled && source.Connected && source.Type == "Ethernet";
+        bool CanRetryWithoutEthernet() => source.Enabled && source.Type == "Ethernet";
 
         async Task DisableSourceAsync()
         {
@@ -134,14 +118,6 @@ internal sealed class AdapterSwitch(
     {
         try { return wifi?.FindAdapter(id); }
         catch (Win32Exception) { return null; }
-    }
-
-    private bool WifiReady(NetworkAdapterInfo adapter, string? profile)
-    {
-        if (profile is null && adapter.Connected)
-            return true;
-        var active = FindWifi(adapter.Id);
-        return active?.Connected == true && (profile is null || active.ActiveProfile == profile);
     }
 
     private async Task<WifiSwitchOutcome> ConnectWifiAsync(Guid id, string profile)

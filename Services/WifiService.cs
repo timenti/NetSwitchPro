@@ -128,15 +128,22 @@ internal sealed class WifiService : IWifiProfileService, IDisposable
             try
             {
                 uint reason = await attempt.Completed.Task.WaitAsync(TimeSpan.FromSeconds(18));
-                return (true, reason == 0, Reason(reason), 0);
+                if (reason == 0 || IsJoined(id, profile))
+                    return (true, true, null, 0);
+                return (true, false, Reason(reason), 0);
             }
             catch (TimeoutException)
             {
-                return (true, false, Reason(Volatile.Read(ref attempt.LastFailure)), 0);
+                return IsJoined(id, profile)
+                    ? (true, true, null, 0)
+                    : (true, false, Reason(Volatile.Read(ref attempt.LastFailure)), 0);
             }
         }
         finally { Volatile.Write(ref pending, null); }
     }
+
+    private bool IsJoined(Guid id, string profile) =>
+        FindAdapter(id) is { Connected: true, ActiveProfile: var active } && active == profile;
 
     private void Open()
     {
